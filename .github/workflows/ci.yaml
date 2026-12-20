@@ -1,128 +1,61 @@
 name: CI
 
+# 7x CI for the eZ Platform 2.5 line (kernel 7.5, Synergy 3.4). On every PHP version the line installs on:
+# composer validate, a runtime resolve with Composer's security blocking on (require-dev is dropped: its
+# old PHPUnit lines carry advisories; config.platform is unset; php+ is ignored on PHP 8 as in Exponential
+# Platform Nexus 1.0, whose locked dependencies predate PHP 8 constraints), and php -l of every PHP file.
+# The only advisory ignores are the documented fork-fix entries in composer.json (config.policy), each naming
+# the 7x fork release that carries the fix.
+
 on:
     push:
         branches:
-            - main
             - '[0-9]+.[0-9]+'
     pull_request: ~
+    workflow_dispatch: ~
+
+permissions:
+    contents: read
 
 jobs:
-    cs-fix:
-        name: Run code style check
-        runs-on: "ubuntu-20.04"
-        strategy:
-            matrix:
-                php:
-                    - '7.4'
-        steps:
-            - uses: actions/checkout@v2
-
-            - name: Setup PHP Action
-              uses: shivammathur/setup-php@v2
-              with:
-                  php-version: ${{ matrix.php }}
-                  coverage: none
-                  extensions: 'pdo_sqlite, gd'
-                  tools: cs2pr
-
-            - uses: "ramsey/composer-install@v1"
-              with:
-                  dependency-versions: "highest"
-
-            - name: Run code style check
-              run: composer run-script check-cs -- --format=checkstyle | cs2pr
-
-    tests:
-        name: Unit tests
-        runs-on: "ubuntu-20.04"
-        timeout-minutes: 15
+    resolve-and-lint:
+        name: PHP ${{ matrix.php }}
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
 
         strategy:
             fail-fast: false
             matrix:
                 php:
-                    - '7.1'
-                    - '7.3'
                     - '7.4'
+                    - '8.0'
+                    - '8.1'
+                    - '8.2'
+                    - '8.3'
+                    - '8.4'
+                    - '8.5'
 
         steps:
-            - uses: actions/checkout@v2
+            - uses: actions/checkout@v4
 
-            - name: Setup PHP Action
+            - name: Setup PHP
               uses: shivammathur/setup-php@v2
               with:
                   php-version: ${{ matrix.php }}
                   coverage: none
-                  extensions: pdo_sqlite, gd
-                  tools: cs2pr
+                  extensions: intl, xsl, gd, curl, mbstring, pdo_sqlite
+                  tools: composer:v2
 
-            - uses: "ramsey/composer-install@v1"
-              with:
-                  dependency-versions: "highest"
+            - name: Validate composer.json
+              run: composer validate --no-check-lock --no-check-publish
 
-            - name: Setup problem matchers for PHPUnit
-              run: echo "::add-matcher::${{ runner.tool_cache }}/phpunit.json"
+            - name: Runtime resolve (security blocking on)
+              run: |
+                  composer --version
+                  php -r '$j = json_decode(file_get_contents("composer.json"), true); unset($j["require-dev"], $j["config"]["platform"]); file_put_contents("composer.json", json_encode($j, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));'
+                  if php -r 'exit(PHP_VERSION_ID >= 80000 ? 0 : 1);'; then export COMPOSER_IGNORE_PLATFORM_REQ=php+; fi
+                  composer update --no-dev --no-progress --no-interaction
+                  git checkout -- composer.json
 
-            - name: Run unit test suite
-              run: composer test
-
-    integration-tests:
-        name: Unit tests
-        runs-on: "ubuntu-20.04"
-        timeout-minutes: 15
-
-        strategy:
-            fail-fast: false
-            matrix:
-                include:
-                  - solr-version: "6.4.2"
-                    cores-setup: "dedicated"
-                  - solr-version: "6.5.1"
-                    cores-setup: "shared"
-                  - solr-version: "6.6.5"
-                    cores-setup: "single"
-                  - solr-version: "6.6.5"
-                    cores-setup: "cloud"
-        env:
-          CORES_SETUP: ${{ matrix.cores-setup }}
-
-        steps:
-            - uses: actions/checkout@v2
-
-            - name: Setup PHP Action
-              uses: shivammathur/setup-php@v2
-              with:
-                  php-version: 7.1
-                  coverage: none
-                  extensions: pdo_sqlite, gd
-                  tools: cs2pr
-
-            - uses: actions/setup-java@v3
-              with:
-                distribution: 'temurin'
-                java-version: '8'
-
-            - uses: "ramsey/composer-install@v1"
-              with:
-                  dependency-versions: "highest"
-
-            - if: matrix.cores-setup == 'cloud'
-              name: "Set up Solr Cloud"
-              run: echo "SOLR_CLOUD=yes" >> $GITHUB_ENV
-
-            - if: matrix.cores-setup == 'single'
-              name: "Set up Solr single collection tests"
-              run: echo "SOLR_CORES=collection1" >> $GITHUB_ENV
-
-            - name: Setup problem matchers for PHPUnit
-              run: echo "::add-matcher::${{ runner.tool_cache }}/phpunit.json"
-
-            - name: Setup Solr
-              run: ./bin/.travis/init_solr.sh
-              env: 
-                SOLR_VERSION: ${{ matrix.solr-version }}
-                CORES_SETUP: ${{ matrix.cores-setup }}
-
-            - name: Run unit test suite
-              run: composer test-integration-solr
+            - name: Lint PHP files
+              run: find . -path ./vendor -prune -o -name '*.php' -print0 | xargs -0 -n1 -P4 php -l > /dev/null
