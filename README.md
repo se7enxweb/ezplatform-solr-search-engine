@@ -120,6 +120,8 @@ For Contributing to this Bundle, you should make sure to run both unit and integ
 
 ## Copyright & license
 
+Copyright (C) 1998 - 2026 Exponential Foundation and 7x; All rights reserved.
+
 Copyright eZ Systems AS, for copyright and license details see provided LICENSE file.
 
 
